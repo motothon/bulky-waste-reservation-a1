@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{layout :: head('申込の一覧')}"></head>
+<body>
+<header th:replace="~{layout :: nav('staff')}"></header>
+<main class="container">
+  <h1>申込の一覧</h1>
+  <form th:action="@{/staff/reservations}" method="get" id="search">
+    <div class="grid">
+      <label>受付番号 <input name="receptionNo" th:value="${c.receptionNo}"></label>
+      <label>氏名 <input name="name" th:value="${c.name}"></label>
+      <label>電話番号 <input name="phone" type="tel" th:value="${c.phone}"></label>
+    </div>
+    <div class="grid">
+      <label>収集日 <input name="collectionDate" type="date" th:value="${c.collectionDate}"></label>
+      <label>状態 <select name="status">
+        <option value="">すべて</option>
+        <option th:each="s : ${statuses}" th:value="${s}" th:selected="${c.status == s}"
+                th:text="${T(jp.kakuu.bulkywaste.web.Messages).status(s)}"></option>
+      </select></label>
+    </div>
+    <button type="submit">探す</button>
+  </form>
+  <div class="table-wrap"><table id="rows">
+    <thead><tr><th>受付番号</th><th>氏名</th><th>電話番号</th><th>収集日</th><th>地区</th><th>状態</th><th>印</th></tr></thead>
+    <tbody>
+    <tr th:each="row : ${rows}">
+      <td><a th:href="@{/staff/reservations/{id}(id=${row.id})}" th:text="${row.receptionNo}"></a></td>
+      <td th:text="${row.applicantName}"></td><td th:text="${row.phone}"></td>
+      <td th:text="${#temporals.format(row.collectionDate, 'M/d（E）')}"></td><td th:text="${row.district}"></td>
+      <td th:text="${T(jp.kakuu.bulkywaste.web.Messages).status(row.status)}"></td>
+      <td>
+        <span th:if="${row.mailFailed}" class="badge">メール未送信</span>
+        <span th:if="${row.refundAttention}" class="badge">返金 要確認</span>
+        <span th:if="${row.autoRefunded}" class="badge info">自動で全額返金</span>
+        <span th:if="${row.channel == 'PHONE'}" class="badge info">電話</span>
+      </td>
+    </tr>
+    </tbody>
+  </table></div>
+  <p th:if="${#lists.isEmpty(rows)}">当てはまる申し込みはありません。</p>
+
+  <h2>収集日ごとの枠の残り（30 件・60 個まで）</h2>
+  <div class="table-wrap"><table id="slots">
+    <thead><tr><th>収集日</th><th>地区</th><th>残り件数</th><th>残り個数</th></tr></thead>
+    <tbody><tr th:each="s : ${slots}">
+      <td th:text="${#temporals.format(s.date, 'M/d（E）')}"></td><td th:text="${s.district}"></td>
+      <td th:text="${s.remainingReservations}"></td><td th:text="${s.remainingItems}"></td></tr></tbody>
+  </table></div>
+
+  <h2>会計課へ渡す日次集計（CSV）</h2>
+  <p>毎日 1 時に前の日の分を作ります。動かなかった日の分も、次に動いたときに作ります。</p>
+  <ul id="settlements">
+    <li th:each="day : ${settlementDates}"><a th:href="@{/staff/settlements/{d}.csv(d=${day})}" th:text="${day}"></a></li>
+  </ul>
+</main>
+</body>
+</html>

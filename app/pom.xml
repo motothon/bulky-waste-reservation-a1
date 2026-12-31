@@ -26,7 +26,7 @@
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-data-jpa</artifactId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -43,6 +43,20 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-mail</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-thymeleaf</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-csv</artifactId>
+      <version>${commons-csv.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.webjars.npm</groupId>
+      <artifactId>picocss__pico</artifactId>
+      <version>${pico.version}</version>
     </dependency>
     <dependency>
       <groupId>org.postgresql</groupId>
@@ -80,6 +94,16 @@
       <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.wiremock</groupId>
+      <artifactId>wiremock-standalone</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -95,11 +119,11 @@
         <configuration>
           <targetClasses>
             <param>jp.kakuu.bulkywaste.domain.*</param>
-            <param>jp.kakuu.bulkywaste.application.*</param>
           </targetClasses>
+          <!-- application は SQL と外部呼び出しの組み立てで、実 DB の結合試験（1 件 数秒）でしか確かめられない。
+               変異ごとに Testcontainers を起動すると夜間の枠に収まらないため、純粋関数の domain だけを対象にする。 -->
           <targetTests>
             <param>jp.kakuu.bulkywaste.domain.*</param>
-            <param>jp.kakuu.bulkywaste.application.*</param>
           </targetTests>
         </configuration>
       </plugin>

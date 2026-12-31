@@ -7,6 +7,10 @@ import java.time.LocalDate;
 import java.time.Year;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.chrono.Chronology;
+import java.time.chrono.IsoChronology;
+import java.time.chrono.JapaneseChronology;
+import java.time.chrono.JapaneseDate;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.function.Supplier;
@@ -58,6 +62,22 @@ final class NowProbe {
         long currentTimeMillis() {
             return System.currentTimeMillis();
         }
+
+        Object japaneseDateNow() {
+            return JapaneseDate.now();
+        }
+
+        Object japaneseChronologyDateNow() {
+            return JapaneseChronology.INSTANCE.dateNow();
+        }
+
+        Object isoChronologyDateNowWithZone() {
+            return IsoChronology.INSTANCE.dateNow(JST);
+        }
+
+        Object chronologyInterfaceDateNow(Chronology chronology) {
+            return chronology.dateNow();
+        }
     }
 
     /** 規則に引っかかってはいけない書き方（注入された Clock を使う）。 */
@@ -68,6 +88,14 @@ final class NowProbe {
 
         Object instantFromClock(Clock clock) {
             return clock.instant();
+        }
+
+        Object japaneseDateWithClock(Clock clock) {
+            return JapaneseDate.now(clock);
+        }
+
+        Object chronologyDateNowWithClock(Chronology chronology, Clock clock) {
+            return chronology.dateNow(clock);
         }
 
         Object dateFromEpoch() {

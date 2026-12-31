@@ -281,6 +281,12 @@ class ConstraintTest {
     @Nested
     class そのほかの書けなくした状態 {
         @Test
+        void 申込の明細はTRUNCATEで消せない_合計と明細の食い違いを防ぐ() {
+            // 行単位の遅延トリガは TRUNCATE では動かないので、TRUNCATE そのものを拒否する。
+            assertRejected(INSUFFICIENT_PRIVILEGE, () -> jdbc.execute("TRUNCATE reservation_item"));
+        }
+
+        @Test
         void 町名と地区が食い違う申込を拒否する() {
             // 朝日町（東）なのに地区を西にする
             assertRejected(FOREIGN_KEY_VIOLATION, () -> jdbc.update(

@@ -201,6 +201,15 @@ BEGIN
         END IF;
         RETURN NULL;
     END IF;
+    -- 別の枠へ移すときは、2 つの枠の行を決まった順（地区・日付）で先にロックする。
+    -- 逆向きに移す 2 つの取引が互いの枠を待ってデッドロックするのを防ぐ。
+    -- FOR UPDATE だと外部キーの確認（FOR KEY SHARE）とぶつかるので、件数の更新と同じ強さ（NO KEY UPDATE）にする。
+    IF old_holds AND new_holds THEN
+        PERFORM 1 FROM collection_slot
+         WHERE (district_id, collection_date) IN ((OLD.district_id, OLD.collection_date), (NEW.district_id, NEW.collection_date))
+         ORDER BY district_id, collection_date
+           FOR NO KEY UPDATE;
+    END IF;
     IF old_holds THEN
         UPDATE collection_slot SET reserved_count = reserved_count - 1, reserved_items = reserved_items - OLD.total_items
          WHERE district_id = OLD.district_id AND collection_date = OLD.collection_date;
@@ -457,6 +466,14 @@ CREATE TRIGGER payment_event_no_delete
     FOR EACH ROW EXECUTE FUNCTION reject_record_change();
 CREATE TRIGGER payment_event_no_truncate
     BEFORE TRUNCATE ON payment_event
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
+-- 明細と申込の合計・枠の件数は行単位のトリガで合わせているが、TRUNCATE では行単位のトリガが動かない。
+-- 合計と明細・枠の件数が食い違わないよう、TRUNCATE そのものを拒否する（行の削除はトリガが整合を確かめる）。
+CREATE TRIGGER reservation_item_no_truncate
+    BEFORE TRUNCATE ON reservation_item
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER reservation_no_truncate
+    BEFORE TRUNCATE ON reservation
     FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
 
 -- ===== 日次集計（5.2・別紙3） =====

@@ -8,7 +8,7 @@ description: 粗大ごみ収集予約（Spring Boot アプリ・決済スタブ�
 実体は `scripts/verify-local.sh`（実行権限あり）。リポジトリ直下で動かす。
 
 ## Launch
-- `scripts/verify-local.sh up` — `.env` が無ければ乱数で作り、`docker compose up -d --build --wait` で 4 サービス（db / mail / payment-stub / app）が healthy になるまで待つ。空の DB から Flyway が V1〜V3 を流し、初期アカウント 5 件にパスワードを入れる。
+- `scripts/verify-local.sh up` — `.env` が無ければ乱数で作り、`docker compose up -d --build --wait` で 4 サービス（db / mail / payment-stub / app）が healthy になるまで待つ。空の DB から Flyway が V1〜V4 を流し、初期アカウント 5 件にパスワードを入れる。
 - 日時を指定するなら、起動前に `APP_CLOCK_START_AT=2027-04-28T16:59:00+09:00 APP_CLOCK_FROZEN=true` を付けて `docker compose up -d --wait app`。
 - 前提: Docker、bash、curl、openssl、Node 24（drive の Playwright）。ポート 8080・8090・8025・1025・15432 を使う。同じポートを使う別の一式があると二重に起動できない（並べて動かさない）。
 

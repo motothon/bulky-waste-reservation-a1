@@ -31,7 +31,7 @@ cd bulky-waste-reservation-a1
 docker compose up -d --build --wait
 docker compose ps
 
-# 4) マイグレーションの完了を確かめる（初回は "Successfully applied 3 migrations"、2 回目以降は "is up to date"）
+# 4) マイグレーションの完了を確かめる（初回は "Successfully applied 4 migrations"、2 回目以降は "is up to date"）
 docker compose logs app | grep -E 'Successfully applied|is up to date'
 
 # 5) アプリのヘルスチェック（"status":"UP"）と、アプリが見ている現在日時

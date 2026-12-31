@@ -32,6 +32,8 @@ public class WebhookSender implements AutoCloseable {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4);
     private final List<DeliveryAttempt> log = new ArrayList<>();
+    /** 試験の状態を消すたびに進める。古い世代の予約済み送信（遅延・再送）は送らずに捨てる。 */
+    private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
 
     public WebhookSender(StubProperties properties, JsonMapper json, Clock clock) {
         this.properties = properties;
@@ -43,9 +45,10 @@ public class WebhookSender implements AutoCloseable {
         byte[] body = json.writeValueAsBytes(event);
         String signature = Signature.hmacSha256Hex(properties.webhookSecret(), body);
         Duration first = delivery == Delivery.delayed ? delay : Duration.ZERO;
-        schedule(event.eventId(), 1, 1, body, signature, first);
+        long gen = generation.get();
+        schedule(gen, event.eventId(), 1, 1, body, signature, first);
         if (delivery == Delivery.duplicate) {
-            schedule(event.eventId(), 2, 1, body, signature, properties.duplicateGap());
+            schedule(gen, event.eventId(), 2, 1, body, signature, properties.duplicateGap());
         }
     }
 
@@ -54,14 +57,18 @@ public class WebhookSender implements AutoCloseable {
     }
 
     public synchronized void clearLog() {
+        generation.incrementAndGet();
         log.clear();
     }
 
-    private void schedule(String eventId, int copy, int attempt, byte[] body, String signature, Duration after) {
-        scheduler.schedule(() -> send(eventId, copy, attempt, body, signature), after.toMillis(), TimeUnit.MILLISECONDS);
+    private void schedule(long gen, String eventId, int copy, int attempt, byte[] body, String signature, Duration after) {
+        scheduler.schedule(() -> send(gen, eventId, copy, attempt, body, signature), after.toMillis(), TimeUnit.MILLISECONDS);
     }
 
-    private void send(String eventId, int copy, int attempt, byte[] body, String signature) {
+    private void send(long gen, String eventId, int copy, int attempt, byte[] body, String signature) {
+        if (gen != generation.get()) {
+            return;
+        }
         Integer status = null;
         String error = null;
         try {
@@ -79,6 +86,9 @@ public class WebhookSender implements AutoCloseable {
             return;
         }
         synchronized (this) {
+            if (gen != generation.get()) {
+                return;
+            }
             log.add(new DeliveryAttempt(eventId, copy, attempt, status, error, clock.instant(),
                     new String(body, StandardCharsets.UTF_8), signature));
         }
@@ -86,7 +96,7 @@ public class WebhookSender implements AutoCloseable {
         if (!ok && attempt < properties.webhookMaxAttempts()) {
             Duration wait = properties.webhookRetryDelay().multipliedBy(1L << Math.min(attempt - 1, 16));
             LOG.info("通知 {} を再送します（{} 回目, 応答 {}）", eventId, attempt + 1, status == null ? error : status);
-            schedule(eventId, copy, attempt + 1, body, signature, wait);
+            schedule(gen, eventId, copy, attempt + 1, body, signature, wait);
         }
     }
 

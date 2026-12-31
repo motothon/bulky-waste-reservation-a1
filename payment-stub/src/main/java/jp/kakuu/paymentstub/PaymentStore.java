@@ -23,12 +23,12 @@ public class PaymentStore {
         final String id;
         final String orderId;
         final long amount;
-        final String returnUrl;
+        final java.net.URI returnUrl;
         PaymentStatus status = PaymentStatus.pending;
         long refunded;
         RefundBehavior nextRefund = RefundBehavior.normal;
 
-        Payment(String id, String orderId, long amount, String returnUrl) {
+        Payment(String id, String orderId, long amount, java.net.URI returnUrl) {
             this.id = id;
             this.orderId = orderId;
             this.amount = amount;
@@ -54,7 +54,7 @@ public class PaymentStore {
         this.clock = clock;
     }
 
-    public synchronized CreatePaymentResponse create(String orderId, long amount, String returnUrl) {
+    public synchronized CreatePaymentResponse create(String orderId, long amount, java.net.URI returnUrl) {
         String id = "pay_" + UUID.randomUUID().toString().replace("-", "");
         payments.put(id, new Payment(id, orderId, amount, returnUrl));
         return new CreatePaymentResponse(id, properties.publicBaseUrl() + "/pay/" + id);
@@ -69,7 +69,7 @@ public class PaymentStore {
         return find(paymentId).amount;
     }
 
-    public synchronized String returnUrlOf(String paymentId) {
+    public synchronized java.net.URI returnUrlOf(String paymentId) {
         return find(paymentId).returnUrl;
     }
 
@@ -115,7 +115,7 @@ public class PaymentStore {
         if (p.status != PaymentStatus.succeeded) {
             throw new StubErrors.Unprocessable("payment is not succeeded");
         }
-        if (p.refunded + amount > p.amount) {
+        if (amount > p.amount - p.refunded) {
             throw new StubErrors.Unprocessable("refund exceeds paid amount");
         }
         RefundBehavior behavior = p.nextRefund;

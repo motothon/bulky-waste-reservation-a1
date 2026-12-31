@@ -12,6 +12,12 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class StubErrors {
 
+    public static class BadRequest extends RuntimeException {
+        public BadRequest(String message) {
+            super(message);
+        }
+    }
+
     public static class NotFound extends RuntimeException {
         public NotFound(String message) {
             super(message);
@@ -35,6 +41,11 @@ public class StubErrors {
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class})
     ResponseEntity<Map<String, String>> badRequest(Exception e) {
         return error(HttpStatus.BAD_REQUEST, "invalid_request", "request body is invalid");
+    }
+
+    @ExceptionHandler(BadRequest.class)
+    ResponseEntity<Map<String, String>> badRequest(BadRequest e) {
+        return error(HttpStatus.BAD_REQUEST, "invalid_request", e.getMessage());
     }
 
     @ExceptionHandler(NotFound.class)

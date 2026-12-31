@@ -24,6 +24,13 @@ class ConstraintTest {
     @Autowired
     JdbcTemplate jdbc;
 
+    private String slotUsage() {
+        return jdbc.queryForObject(
+                "SELECT reserved_count || '/' || reserved_items FROM collection_slot"
+                        + " WHERE district_id = 1 AND collection_date = '2027-05-07'",
+                String.class);
+    }
+
     @Nested
     class 有効な支払は申込ごとに最大1つ_Q4 {
         @Test
@@ -100,6 +107,34 @@ class ConstraintTest {
             long p = DbFixtures.payment(jdbc, DbFixtures.reservation(jdbc, 1), 400, true);
             assertRejected(CHECK_VIOLATION, () -> jdbc.update("UPDATE payment SET refund_committed_yen = 401 WHERE id = ?", p));
         }
+
+        @Test
+        void 返金した後に累計列を0に戻して上限を空けることはできない() {
+            long p = DbFixtures.payment(jdbc, DbFixtures.reservation(jdbc, 1), 400, true);
+            DbFixtures.refund(jdbc, p, 400, "REQUESTED");
+            assertRejected(CHECK_VIOLATION, () -> jdbc.update("UPDATE payment SET refund_committed_yen = 0 WHERE id = ?", p));
+        }
+
+        @Test
+        void 支払済みの支払額を後から増やして上限を広げることはできない() {
+            long p = DbFixtures.payment(jdbc, DbFixtures.reservation(jdbc, 1), 400, true);
+            assertRejected(CHECK_VIOLATION, () -> jdbc.update("UPDATE payment SET amount_yen = 100000 WHERE id = ?", p));
+        }
+
+        @Test
+        void 確かめた返金の結果は変えられず_返金の記録は消せない() {
+            long p = DbFixtures.payment(jdbc, DbFixtures.reservation(jdbc, 1), 400, true);
+            DbFixtures.refund(jdbc, p, 400, "SUCCEEDED");
+            assertRejected(CHECK_VIOLATION, () -> jdbc.update(
+                    "UPDATE refund SET status = 'FAILED', verified_at = NULL WHERE payment_id = ?", p));
+        }
+
+        @Test
+        void 返金の記録は削除できない() {
+            long p = DbFixtures.payment(jdbc, DbFixtures.reservation(jdbc, 1), 400, true);
+            DbFixtures.refund(jdbc, p, 400, "SUCCEEDED");
+            assertRejected(INSUFFICIENT_PRIVILEGE, () -> jdbc.update("DELETE FROM refund WHERE payment_id = ?", p));
+        }
     }
 
     @Nested
@@ -145,6 +180,31 @@ class ConstraintTest {
             long r = DbFixtures.reservation(jdbc, 10);
             jdbc.update("INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) VALUES (?, 2, 1, 400)", r);
             assertRejected(CHECK_VIOLATION, () -> jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE"));
+        }
+
+        @Test
+        void 明細を別の申込へ付け替えて元の申込の合計を食い違わせることはできない() {
+            long a = DbFixtures.reservation(jdbc, 1);
+            jdbc.update("INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) VALUES (?, 2, 1, 400)", a);
+            jdbc.update("UPDATE reservation SET total_items = 2, total_fee_yen = 800 WHERE id = ?", a);
+            long b = DbFixtures.reservation(jdbc, 1);
+            jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE");
+            jdbc.execute("SET CONSTRAINTS ALL DEFERRED");
+            // a の座いすを b へ移し、b の合計だけ直す: b は一致するが、a は合計 2 個のまま明細 1 個になる
+            assertRejected(CHECK_VIOLATION, () -> {
+                jdbc.update("UPDATE reservation SET total_items = 2, total_fee_yen = 800 WHERE id = ?", b);
+                jdbc.update("UPDATE reservation_item SET reservation_id = ? WHERE reservation_id = ? AND item_id = 2", b, a);
+                jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE");
+            });
+        }
+
+        @Test
+        void 明細の単価は別紙2の表の金額でなければならない() {
+            long r = DbFixtures.reservation(jdbc, 1);
+            // 食器棚（2,000円）を 1 円で入れる
+            jdbc.update("UPDATE reservation SET total_items = 2, total_fee_yen = 401 WHERE id = ?", r);
+            assertRejected(FOREIGN_KEY_VIOLATION, () -> jdbc.update(
+                    "INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) VALUES (?, 19, 1, 1)", r));
         }
 
         @Test
@@ -206,6 +266,11 @@ class ConstraintTest {
         }
 
         @Test
+        void 監査ログはTRUNCATEでも消せない() {
+            assertRejected(INSUFFICIENT_PRIVILEGE, () -> jdbc.execute("TRUNCATE audit_log"));
+        }
+
+        @Test
         void 記録した監査ログは書き換えられない() {
             Long staff = jdbc.queryForObject("SELECT id FROM user_account WHERE login_id = 'staff01'", Long.class);
             jdbc.update(INSERT, DbFixtures.NOW, "STAFF", staff, "CANCEL_RESERVATION");
@@ -231,11 +296,43 @@ class ConstraintTest {
         }
 
         @Test
-        void 枠の件数30と個数60を超えて数えられない() {
-            jdbc.update("UPDATE collection_slot SET reserved_count = 30, reserved_items = 60"
-                    + " WHERE district_id = 1 AND collection_date = '2027-05-07'");
+        void 枠は申込30件までで31件目を拒否する() {
+            for (int i = 0; i < 30; i++) {
+                DbFixtures.reservation(jdbc, 1);
+            }
+            assertThat(slotUsage()).isEqualTo("30/30");
+            assertRejected(CHECK_VIOLATION, () -> DbFixtures.reservation(jdbc, 1));
+        }
+
+        @Test
+        void 枠は合計60個までで61個目を拒否する() {
+            for (int i = 0; i < 6; i++) {
+                DbFixtures.reservation(jdbc, 10);
+            }
+            assertThat(slotUsage()).isEqualTo("6/60");
+            assertRejected(CHECK_VIOLATION, () -> DbFixtures.reservation(jdbc, 1));
+        }
+
+        @Test
+        void 取り消した分と減らした分はすぐ枠に戻る() {
+            long r = DbFixtures.reservation(jdbc, 10);
+            DbFixtures.reservation(jdbc, 5);
+            jdbc.update("UPDATE reservation SET status = 'CANCELLED', hold_expires_at = NULL WHERE id = ?", r);
+            assertThat(slotUsage()).isEqualTo("1/5");
+        }
+
+        @Test
+        void 枠の件数を申込と無関係に書き換えることはできない() {
+            DbFixtures.reservation(jdbc, 1);
             assertRejected(CHECK_VIOLATION, () -> jdbc.update(
-                    "UPDATE collection_slot SET reserved_count = 31 WHERE district_id = 1 AND collection_date = '2027-05-07'"));
+                    "UPDATE collection_slot SET reserved_count = 0 WHERE district_id = 1 AND collection_date = '2027-05-07'"));
+        }
+
+        @Test
+        void 地区の収集曜日でない日の枠は作れない() {
+            // 2027-04-07 は水曜。東（火・金）も西（月・木）も収集しない
+            assertRejected(FOREIGN_KEY_VIOLATION, () -> jdbc.update(
+                    "INSERT INTO collection_slot (district_id, collection_date) VALUES (1, DATE '2027-04-07')"));
         }
 
         @Test

@@ -101,6 +101,22 @@ class PaymentStubContractTest {
         assertThat(call("POST", "/payments", "{\"amount\":100,\"return_url\":\"http://a\"}").statusCode()).isEqualTo(400);
         assertThat(call("POST", "/payments", "{not json").statusCode()).isEqualTo(400);
         assertThat(call("GET", "/payments/pay_unknown", "").statusCode()).isEqualTo(404);
+        assertThat(call("POST", "/payments", "{\"order_id\":\"R\",\"amount\":100,\"return_url\":\"http://localhost/done page\"}")
+                .statusCode()).as("URL として読めない return_url").isEqualTo(400);
+        assertThat(call("POST", "/payments", "{\"order_id\":\"R\",\"amount\":100,\"return_url\":\"javascript:alert(1)\"}")
+                .statusCode()).as("http(s) 以外の return_url").isEqualTo(400);
+    }
+
+    @Test
+    void 試験の状態を消すと_予約済みの遅れた通知も送らない() throws Exception {
+        String paymentId = createPayment("R-0007", 400);
+        complete(paymentId, "{\"outcome\":\"succeeded\",\"delivery\":\"delayed\",\"delay_seconds\":1}");
+
+        call("DELETE", "/_test/state", "");
+
+        Thread.sleep(2000);
+        assertThat(RECEIVER.findAll(postRequestedFor(urlEqualTo("/webhooks/payment")))).isEmpty();
+        assertThat(call("GET", "/_test/webhook-deliveries", "").body()).isEqualTo("[]");
     }
 
     // ---- 起こし方 (1)〜(4) と通知の形・署名・再送 ----
@@ -207,6 +223,17 @@ class PaymentStubContractTest {
         assertThat(refunded(paymentId)).isEqualTo(600);
         assertThat(refund(paymentId, 400, UUID.randomUUID().toString()).statusCode()).isEqualTo(200);
         assertThat(refunded(paymentId)).isEqualTo(1000);
+    }
+
+    @Test
+    void 桁あふれする巨大な返金額でも支払額を超える返金は422() throws Exception {
+        String paymentId = paidPayment("R-0016", 1000);
+        assertThat(refund(paymentId, 1, UUID.randomUUID().toString()).statusCode()).isEqualTo(200);
+
+        HttpResponse<String> huge = refund(paymentId, Long.MAX_VALUE, UUID.randomUUID().toString());
+
+        assertThat(huge.statusCode()).isIn(400, 422);
+        assertThat(refunded(paymentId)).isEqualTo(1);
     }
 
     @Test

@@ -30,7 +30,7 @@ public class Exp {
             s.execute("ALTER TABLE collection_slot DROP CONSTRAINT IF EXISTS slot_count_within_capacity");
             s.execute("ALTER TABLE collection_slot DROP CONSTRAINT IF EXISTS slot_items_within_capacity");
         }
-        for (String strategy : List.of("naive", "serializable", "for_update", "conditional_update", "check_only")) {
+        for (String strategy : List.of("naive", "serializable", "for_update", "conditional_update", "check_only", "trigger_counter")) {
             for (int[] shape : List.of(new int[] {60, 1}, new int[] {60, 3})) {
                 runSlot(strategy, shape[0], shape[1]);
             }
@@ -39,11 +39,14 @@ public class Exp {
 
     static void runSlot(String strategy, int threads, int itemsEach) throws Exception {
         try (Connection c = conn(); Statement s = c.createStatement()) {
+            // 準備は DB のトリガを止めて行う（枠の件数を直接 0 に戻すため）
+            s.execute("SET session_replication_role = replica");
+            s.execute("DELETE FROM reservation_item; DELETE FROM reservation");
             s.execute("TRUNCATE exp_res");
             s.execute("UPDATE collection_slot SET reserved_count = 0, reserved_items = 0");
             s.execute("ALTER TABLE collection_slot DROP CONSTRAINT IF EXISTS slot_count_within_capacity");
             s.execute("ALTER TABLE collection_slot DROP CONSTRAINT IF EXISTS slot_items_within_capacity");
-            if (strategy.equals("check_only")) {
+            if (strategy.equals("check_only") || strategy.equals("trigger_counter")) {
                 s.execute("ALTER TABLE collection_slot ADD CONSTRAINT slot_count_within_capacity CHECK (reserved_count BETWEEN 0 AND max_reservations)");
                 s.execute("ALTER TABLE collection_slot ADD CONSTRAINT slot_items_within_capacity CHECK (reserved_items BETWEEN 0 AND max_items)");
             }
@@ -58,6 +61,11 @@ public class Exp {
                 try (Connection c = conn()) {
                     c.setAutoCommit(false);
                     if (strategy.equals("serializable")) c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                    if (!strategy.equals("trigger_counter")) {
+                        // アプリが枠の件数を自分で数える案は、DB の見張りトリガを止めて比べる
+                        try (Statement s = c.createStatement()) { s.execute("SET session_replication_role = replica"); }
+                        c.commit();
+                    }
                     barrier.await();
                     for (int attempt = 0; attempt < 10; attempt++) {
                         try {
@@ -82,16 +90,45 @@ public class Exp {
         pool.shutdown();
         long ms = (System.nanoTime() - t0) / 1_000_000;
         try (Connection c = conn(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT count(*), coalesce(sum(items),0) FROM exp_res")) {
+             ResultSet rs = s.executeQuery(strategy.equals("trigger_counter")
+                     ? "SELECT count(*), coalesce(sum(total_items),0) FROM reservation"
+                     : "SELECT count(*), coalesce(sum(items),0) FROM exp_res")) {
             rs.next();
             System.out.printf("E1 %-18s threads=%d items=%d -> 受付=%d 拒否=%d 異常=%d 再試行=%d | DB上の件数=%d 個数=%d | %dms%n",
                     strategy, threads, itemsEach, ok.get(), rejected.get(), errors.get(), retries.get(), rs.getInt(1), rs.getInt(2), ms);
         }
     }
 
+    static final AtomicLong SEQ = new AtomicLong();
+
     static boolean book(Connection c, String strategy, int items) throws Exception {
         String where = " WHERE district_id = 1 AND collection_date = DATE '2027-05-07'";
         switch (strategy) {
+            case "trigger_counter" -> {
+                // 採用案: 申込の行を入れるだけ。枠の件数は DB のトリガが足し、30 件・60 個の CHECK が止める
+                Thread.sleep(5);
+                long n = SEQ.incrementAndGet();
+                try (PreparedStatement ps = c.prepareStatement("""
+                        INSERT INTO reservation (reception_no, access_token_hash, channel, status, town_id, district_id, collection_date,
+                          applicant_name, address, phone, email, put_out_place, total_items, total_fee_yen, hold_expires_at, created_at, updated_at)
+                        VALUES (?, sha256(?::bytea), 'ONLINE', 'PENDING_PAYMENT', 1, 1, DATE '2027-05-07', 'a', 'b', '090-0000-0000',
+                          'a@example.jp', 'c', ?, ?, now(), now(), now()) RETURNING id""")) {
+                    ps.setString(1, "R-EXP-" + n);
+                    ps.setString(2, "t" + n);
+                    ps.setInt(3, items);
+                    ps.setInt(4, items * 400);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        try (PreparedStatement pi = c.prepareStatement(
+                                "INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) VALUES (?, 1, ?, 400)")) {
+                            pi.setLong(1, rs.getLong(1));
+                            pi.setInt(2, items);
+                            pi.executeUpdate();
+                        }
+                    }
+                }
+                return true;
+            }
             case "naive", "serializable" -> {
                 try (Statement s = c.createStatement();
                      ResultSet rs = s.executeQuery("SELECT count(*), coalesce(sum(items),0) FROM exp_res WHERE d = 1 AND dt = DATE '2027-05-07'")) {
@@ -142,6 +179,7 @@ public class Exp {
         try (Connection c = conn(); Statement s = c.createStatement()) {
             s.execute("DROP TABLE IF EXISTS exp_event_nouniq; CREATE TABLE exp_event_nouniq (event_id text, received_at timestamptz)");
             s.execute("DROP TABLE IF EXISTS exp_processed; CREATE TABLE exp_processed (event_id text)");
+            s.execute("SET session_replication_role = replica");
             s.execute("TRUNCATE payment_event");
         }
         for (String strategy : List.of("select_then_insert", "unique_catch", "on_conflict")) {
@@ -240,13 +278,16 @@ public class Exp {
         long paymentId;
         try (Connection c = conn(); Statement s = c.createStatement()) {
             c.setAutoCommit(false);
+            s.execute("SET session_replication_role = replica");
             s.execute("DELETE FROM refund; DELETE FROM payment; DELETE FROM reservation_item; DELETE FROM reservation");
+            s.execute("UPDATE collection_slot SET reserved_count = 0, reserved_items = 0");
+            s.execute("SET session_replication_role = origin");
             s.execute("""
                     INSERT INTO reservation (reception_no, access_token_hash, channel, status, town_id, district_id, collection_date,
                       applicant_name, address, phone, email, put_out_place, total_items, total_fee_yen, created_at, updated_at)
                     VALUES ('R-EXP-0001', sha256('x'), 'ONLINE', 'CONFIRMED', 1, 1, DATE '2027-05-07', 'a', 'b', '090-0000-0000',
-                      'a@example.jp', 'c', 1, 1000, now(), now())""");
-            s.execute("INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) SELECT id, 14, 1, 1000 FROM reservation");
+                      'a@example.jp', 'c', 1, 1200, now(), now())""");
+            s.execute("INSERT INTO reservation_item (reservation_id, item_id, quantity, unit_fee_yen) SELECT id, 14, 1, 1200 FROM reservation");
             try (ResultSet rs = s.executeQuery("""
                     INSERT INTO payment (reservation_id, provider_payment_id, order_id, amount_yen, status, is_current,
                       provider_occurred_at, verified_at, created_at)
@@ -269,10 +310,12 @@ public class Exp {
         }
         for (String strategy : List.of("sum_trigger", "counter_column_check")) {
             try (Connection c = conn(); Statement s = c.createStatement()) {
+                s.execute("SET session_replication_role = replica");
                 s.execute("ALTER TABLE refund DISABLE TRIGGER refund_tracks_commitment");
                 s.execute("DELETE FROM refund");
                 s.execute("UPDATE payment SET refund_committed_yen = 0");
                 s.execute("DROP TRIGGER IF EXISTS exp_sum ON refund");
+                s.execute("SET session_replication_role = origin");
                 if (strategy.equals("sum_trigger")) {
                     s.execute("CREATE TRIGGER exp_sum BEFORE INSERT ON refund FOR EACH ROW EXECUTE FUNCTION exp_sum_check()");
                 } else {

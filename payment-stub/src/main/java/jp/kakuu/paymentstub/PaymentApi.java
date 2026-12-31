@@ -46,7 +46,20 @@ public class PaymentApi {
 
     @PostMapping("/payments")
     public CreatePaymentResponse create(@Valid @RequestBody CreatePaymentRequest request) {
-        return store.create(request.orderId(), request.amount(), request.returnUrl());
+        return store.create(request.orderId(), request.amount(), parseReturnUrl(request.returnUrl()));
+    }
+
+    /** 支払画面から戻す先。絶対の http(s) URL だけを受け付ける。 */
+    private static java.net.URI parseReturnUrl(String value) {
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            if (uri.isAbsolute() && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) && uri.getHost() != null) {
+                return uri;
+            }
+        } catch (java.net.URISyntaxException e) {
+            // 下で 400 にする
+        }
+        throw new StubErrors.BadRequest("return_url must be an absolute http(s) URL");
     }
 
     @GetMapping("/payments/{paymentId}")

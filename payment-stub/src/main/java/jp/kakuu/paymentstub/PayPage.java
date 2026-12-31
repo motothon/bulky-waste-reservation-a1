@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.HtmlUtils;
+import org.springframework.web.util.UriComponentsBuilder;
 
 /** pay_url の画面（カード入力の代わり）。カード番号は受け取らず、成功か失敗かを選ぶだけ。 */
 @RestController
@@ -45,9 +46,8 @@ public class PayPage {
     @PostMapping("/pay/{paymentId}")
     public ResponseEntity<Void> submit(@PathVariable String paymentId, @RequestParam Outcome outcome,
             @RequestParam(defaultValue = "normal") Delivery delivery) {
+        URI back = UriComponentsBuilder.fromUri(store.returnUrlOf(paymentId)).queryParam("payment_id", paymentId).build().toUri();
         store.complete(paymentId, outcome, delivery, delivery == Delivery.delayed ? Duration.ofSeconds(60) : Duration.ZERO);
-        String returnUrl = store.returnUrlOf(paymentId);
-        String sep = returnUrl.contains("?") ? "&" : "?";
-        return ResponseEntity.status(HttpStatus.SEE_OTHER).location(URI.create(returnUrl + sep + "payment_id=" + paymentId)).build();
+        return ResponseEntity.status(HttpStatus.SEE_OTHER).location(back).build();
     }
 }

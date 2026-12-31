@@ -47,8 +47,8 @@ CREATE TABLE item (
         (accepted AND fee_yen IS NOT NULL AND fee_yen > 0)
         OR (NOT accepted AND fee_yen IS NULL)
     ),
-    -- 申込明細から (id, accepted) を参照させ、受け付けない品目を申込に入れられなくする。
-    UNIQUE (id, accepted)
+    -- 申込明細から (id, accepted, fee_yen) を参照させ、受け付けない品目と表と違う単価を書けなくする。
+    UNIQUE (id, accepted, fee_yen)
 );
 
 -- ===== 利用者（職員・業者） =====
@@ -71,12 +71,15 @@ CREATE TABLE user_account (
 CREATE TABLE collection_slot (
     district_id       smallint NOT NULL REFERENCES district (id),
     collection_date   date NOT NULL CHECK (collection_date BETWEEN DATE '2027-04-06' AND DATE '2027-09-30'),
+    -- 日付の曜日。地区の収集曜日を外部キーで参照し、収集しない曜日の枠を作れなくする。
+    iso_weekday       smallint GENERATED ALWAYS AS (extract(isodow FROM collection_date)::smallint) STORED,
     max_reservations  smallint NOT NULL DEFAULT 30 CHECK (max_reservations = 30),
     max_items         smallint NOT NULL DEFAULT 60 CHECK (max_items = 60),
-    -- 枠を使っている申込の件数と合計個数（支払待ちの仮押さえを含む）。
+    -- 枠を使っている申込（支払待ち・確定）の件数と合計個数。reservation のトリガだけが更新する。
     reserved_count    smallint NOT NULL DEFAULT 0,
     reserved_items    smallint NOT NULL DEFAULT 0,
     PRIMARY KEY (district_id, collection_date),
+    FOREIGN KEY (district_id, iso_weekday) REFERENCES district_collection_weekday (district_id, iso_weekday),
     CONSTRAINT slot_count_within_capacity CHECK (reserved_count BETWEEN 0 AND max_reservations),
     CONSTRAINT slot_items_within_capacity CHECK (reserved_items BETWEEN 0 AND max_items)
 );
@@ -123,42 +126,50 @@ CREATE TABLE reservation_item (
     -- 常に true。品目の (id, accepted) を参照させ、受け付けない品目を拒否する。
     item_accepted  boolean NOT NULL DEFAULT true CHECK (item_accepted),
     quantity       smallint NOT NULL CHECK (quantity BETWEEN 1 AND 10),
-    -- 申込時点の手数料（表の金額をそのまま写す）。
+    -- 手数料（別紙2 の表の金額そのもの。外部キーで表と一致させる）。
     unit_fee_yen   integer NOT NULL CHECK (unit_fee_yen > 0),
     PRIMARY KEY (reservation_id, item_id),
-    FOREIGN KEY (item_id, item_accepted) REFERENCES item (id, accepted)
+    FOREIGN KEY (item_id, item_accepted, unit_fee_yen) REFERENCES item (id, accepted, fee_yen)
 );
 
 -- 申込の合計個数・合計手数料が明細と一致することを、取引の終わり（COMMIT 時）に確かめる。
-CREATE FUNCTION check_reservation_totals() RETURNS trigger
+CREATE FUNCTION assert_reservation_totals(rid bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
 DECLARE
-    rid         bigint;
     sum_items   integer;
     sum_fee     integer;
     head_items  integer;
     head_fee    integer;
 BEGIN
-    IF TG_TABLE_NAME = 'reservation' THEN
-        rid := NEW.id;
-    ELSIF TG_OP = 'DELETE' THEN
-        rid := OLD.reservation_id;
-    ELSE
-        rid := NEW.reservation_id;
-    END IF;
-
     SELECT total_items, total_fee_yen INTO head_items, head_fee FROM reservation WHERE id = rid;
     IF NOT FOUND THEN
-        RETURN NULL;
+        RETURN;
     END IF;
     SELECT coalesce(sum(quantity), 0), coalesce(sum(quantity * unit_fee_yen), 0)
       INTO sum_items, sum_fee
       FROM reservation_item WHERE reservation_id = rid;
-
     IF sum_items <> head_items OR sum_fee <> head_fee THEN
         RAISE EXCEPTION 'reservation % totals mismatch: items %/% fee %/%', rid, head_items, sum_items, head_fee, sum_fee
             USING ERRCODE = 'check_violation', CONSTRAINT = 'reservation_totals_match_items';
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION check_reservation_totals() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    IF TG_TABLE_NAME = 'reservation' THEN
+        PERFORM assert_reservation_totals(NEW.id);
+        RETURN NULL;
+    END IF;
+    -- 明細を別の申込へ付け替えたときは、元の申込も確かめる。
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM assert_reservation_totals(OLD.reservation_id);
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        PERFORM assert_reservation_totals(NEW.reservation_id);
     END IF;
     RETURN NULL;
 END;
@@ -173,6 +184,60 @@ CREATE CONSTRAINT TRIGGER reservation_item_totals_match
     AFTER INSERT OR UPDATE OR DELETE ON reservation_item
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION check_reservation_totals();
+
+-- 枠の件数・個数を、申込の行（支払待ち・確定のもの）から DB が自動で足し引きする。
+-- collection_slot 行の UPDATE は行ロックを取るため、同時の申込も 1 件ずつ CHECK（30 件・60 個）に掛かる。
+CREATE FUNCTION track_slot_usage() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+DECLARE
+    old_holds boolean := TG_OP IN ('UPDATE', 'DELETE') AND OLD.status IN ('PENDING_PAYMENT', 'CONFIRMED');
+    new_holds boolean := TG_OP IN ('INSERT', 'UPDATE') AND NEW.status IN ('PENDING_PAYMENT', 'CONFIRMED');
+BEGIN
+    IF old_holds AND new_holds AND OLD.district_id = NEW.district_id AND OLD.collection_date = NEW.collection_date THEN
+        IF NEW.total_items <> OLD.total_items THEN
+            UPDATE collection_slot SET reserved_items = reserved_items + NEW.total_items - OLD.total_items
+             WHERE district_id = NEW.district_id AND collection_date = NEW.collection_date;
+        END IF;
+        RETURN NULL;
+    END IF;
+    IF old_holds THEN
+        UPDATE collection_slot SET reserved_count = reserved_count - 1, reserved_items = reserved_items - OLD.total_items
+         WHERE district_id = OLD.district_id AND collection_date = OLD.collection_date;
+    END IF;
+    IF new_holds THEN
+        UPDATE collection_slot SET reserved_count = reserved_count + 1, reserved_items = reserved_items + NEW.total_items
+         WHERE district_id = NEW.district_id AND collection_date = NEW.collection_date;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER reservation_tracks_slot_usage
+    AFTER INSERT OR UPDATE OF status, total_items, district_id, collection_date OR DELETE ON reservation
+    FOR EACH ROW EXECUTE FUNCTION track_slot_usage();
+
+-- 枠の件数・個数は、上のトリガ（入れ子の深さ 2 以上）からしか書き換えられない。
+CREATE FUNCTION guard_slot_counters() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    IF TG_OP = 'INSERT' AND (NEW.reserved_count <> 0 OR NEW.reserved_items <> 0) THEN
+        RAISE EXCEPTION 'collection_slot counters must start at 0'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'slot_counters_by_trigger_only';
+    END IF;
+    IF TG_OP = 'UPDATE' AND pg_trigger_depth() < 2
+       AND (NEW.reserved_count <> OLD.reserved_count OR NEW.reserved_items <> OLD.reserved_items) THEN
+        RAISE EXCEPTION 'collection_slot counters are maintained by reservation triggers only'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'slot_counters_by_trigger_only';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER collection_slot_guard_counters
+    BEFORE INSERT OR UPDATE ON collection_slot
+    FOR EACH ROW EXECUTE FUNCTION guard_slot_counters();
 
 -- ===== 支払（Q-4: 1 件の申込に支払は複数あり得るが、有効なのは最新の 1 つだけ） =====
 CREATE TABLE payment (
@@ -202,6 +267,42 @@ CREATE TABLE payment (
 );
 -- 1 件の申込につき有効な支払は最大 1 つ（Q-4）。
 CREATE UNIQUE INDEX payment_one_current_per_reservation ON payment (reservation_id) WHERE is_current;
+
+-- 支払の金額・相手・決済会社の番号は後から変えられない。決まった結果（成功・失敗）と時刻も変えられない。
+-- 返金の累計は refund のトリガ（入れ子の深さ 2 以上）からしか書き換えられない。
+CREATE FUNCTION guard_payment() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.refund_committed_yen <> 0 THEN
+            RAISE EXCEPTION 'payment.refund_committed_yen must start at 0'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_refund_by_trigger_only';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.reservation_id <> OLD.reservation_id OR NEW.provider_payment_id <> OLD.provider_payment_id
+       OR NEW.order_id <> OLD.order_id OR NEW.amount_yen <> OLD.amount_yen OR NEW.created_at <> OLD.created_at THEN
+        RAISE EXCEPTION 'payment % identity and amount are immutable', OLD.id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_immutable';
+    END IF;
+    IF OLD.status <> 'PENDING' AND (NEW.status <> OLD.status
+       OR NEW.provider_occurred_at IS DISTINCT FROM OLD.provider_occurred_at
+       OR NEW.verified_at IS DISTINCT FROM OLD.verified_at) THEN
+        RAISE EXCEPTION 'payment % is already settled', OLD.id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_settled_is_final';
+    END IF;
+    IF NEW.refund_committed_yen <> OLD.refund_committed_yen AND pg_trigger_depth() < 2 THEN
+        RAISE EXCEPTION 'payment.refund_committed_yen is maintained by refund triggers only'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'payment_refund_by_trigger_only';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER payment_guard
+    BEFORE INSERT OR UPDATE ON payment
+    FOR EACH ROW EXECUTE FUNCTION guard_payment();
 
 -- ===== 決済通知の受信記録（別紙4: 同じ通知が 2 回届く） =====
 CREATE TABLE payment_event (
@@ -245,6 +346,27 @@ CREATE TABLE refund (
 );
 CREATE INDEX refund_payment_idx ON refund (payment_id);
 
+-- 返金の相手・金額・request_id は後から変えられない。確かめた結果（SUCCEEDED・FAILED）は変えられない。
+CREATE FUNCTION guard_refund() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    IF NEW.payment_id <> OLD.payment_id OR NEW.request_id <> OLD.request_id OR NEW.amount_yen <> OLD.amount_yen THEN
+        RAISE EXCEPTION 'refund % payment, request_id and amount are immutable', OLD.id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_immutable';
+    END IF;
+    IF OLD.status <> 'REQUESTED' AND (NEW.status <> OLD.status OR NEW.verified_at IS DISTINCT FROM OLD.verified_at) THEN
+        RAISE EXCEPTION 'refund % is already settled', OLD.id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'refund_settled_is_final';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER refund_guard
+    BEFORE UPDATE ON refund
+    FOR EACH ROW EXECUTE FUNCTION guard_refund();
+
 -- 支払ごとの返金累計（FAILED を除く）を payment.refund_committed_yen に足し引きする。
 -- payment 行の UPDATE は行ロックを取るため、同時の返金も 1 件ずつ CHECK に掛かる。
 CREATE FUNCTION track_refund_commitment() RETURNS trigger
@@ -254,25 +376,21 @@ DECLARE
     old_part integer := 0;
     new_part integer := 0;
 BEGIN
-    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.status <> 'FAILED' THEN
+    IF TG_OP = 'UPDATE' AND OLD.status <> 'FAILED' THEN
         old_part := OLD.amount_yen;
     END IF;
-    IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.status <> 'FAILED' THEN
+    IF NEW.status <> 'FAILED' THEN
         new_part := NEW.amount_yen;
     END IF;
-    IF TG_OP = 'UPDATE' AND OLD.payment_id <> NEW.payment_id THEN
-        RAISE EXCEPTION 'refund.payment_id cannot change' USING ERRCODE = 'check_violation';
-    END IF;
     IF new_part <> old_part THEN
-        UPDATE payment SET refund_committed_yen = refund_committed_yen + new_part - old_part
-         WHERE id = coalesce(NEW.payment_id, OLD.payment_id);
+        UPDATE payment SET refund_committed_yen = refund_committed_yen + new_part - old_part WHERE id = NEW.payment_id;
     END IF;
     RETURN NULL;
 END;
 $$;
 
 CREATE TRIGGER refund_tracks_commitment
-    AFTER INSERT OR UPDATE OF status, amount_yen, payment_id OR DELETE ON refund
+    AFTER INSERT OR UPDATE OF status ON refund
     FOR EACH ROW EXECUTE FUNCTION track_refund_commitment();
 
 -- ===== メール送信の記録（5.1: 送れなかったことを職員に分かるようにする） =====
@@ -307,18 +425,39 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_log_target_idx ON audit_log (target_type, target_id);
 
--- 監査ログは追記のみ。書き換え・削除を拒否する。
-CREATE FUNCTION reject_audit_log_change() RETURNS trigger
+-- お金と監査の記録は消せない（行の削除も TRUNCATE も拒否する）。監査ログは書き換えも拒否する。
+CREATE FUNCTION reject_record_change() RETURNS trigger
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    RAISE EXCEPTION 'audit_log is append-only' USING ERRCODE = 'insufficient_privilege';
+    RAISE EXCEPTION '% on % is not allowed', TG_OP, TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege';
 END;
 $$;
 
 CREATE TRIGGER audit_log_append_only
     BEFORE UPDATE OR DELETE ON audit_log
-    FOR EACH ROW EXECUTE FUNCTION reject_audit_log_change();
+    FOR EACH ROW EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER audit_log_no_truncate
+    BEFORE TRUNCATE ON audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER payment_no_delete
+    BEFORE DELETE ON payment
+    FOR EACH ROW EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER payment_no_truncate
+    BEFORE TRUNCATE ON payment
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER refund_no_delete
+    BEFORE DELETE ON refund
+    FOR EACH ROW EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER refund_no_truncate
+    BEFORE TRUNCATE ON refund
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER payment_event_no_delete
+    BEFORE DELETE ON payment_event
+    FOR EACH ROW EXECUTE FUNCTION reject_record_change();
+CREATE TRIGGER payment_event_no_truncate
+    BEFORE TRUNCATE ON payment_event
+    FOR EACH STATEMENT EXECUTE FUNCTION reject_record_change();
 
 -- ===== 日次集計（5.2・別紙3） =====
 CREATE TABLE daily_settlement (

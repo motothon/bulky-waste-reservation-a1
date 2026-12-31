@@ -1,0 +1,49 @@
+spring:
+  application:
+    name: bulky-waste-app
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:15432/bulkywaste}
+    username: ${DB_USER:bulkywaste}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        # DB とのやり取りは UTC の時点で行い、日付の境界はアプリ側で Asia/Tokyo に変換して切る
+        jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    properties:
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    # メールが送れなくても申込は止めない（5.1）ため、SMTP の状態は健康確認に含めない
+    mail:
+      enabled: false
+
+app:
+  clock:
+    start-at: ${APP_CLOCK_START_AT:}
+    frozen: ${APP_CLOCK_FROZEN:false}
+  initial-account-password: ${INITIAL_ACCOUNT_PASSWORD:}
+  mail:
+    from: ${MAIL_FROM:noreply@city.example.jp}

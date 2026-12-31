@@ -1,0 +1,49 @@
+name: Mutation (PIT)
+
+# 夜に回して知らせる（技術選定文書）。PR では domain/application の変更か、ラベル run-mutation で動く。
+on:
+  schedule:
+    - cron: '0 17 * * *'   # 毎日 02:00（日本時間）
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - '**/domain/**'
+      - '**/application/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pit:
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'run-mutation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: PIT（domain・application）
+        run: ./mvnw -B -ntp -pl app -Dcheckstyle.skip test-compile org.pitest:pitest-maven:mutationCoverage
+      - name: レポート
+        if: always()
+        run: |
+          mkdir -p reports
+          python3 ci/report.py pit reports/pit-latest.html app/target/pit-reports/mutations.xml >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pit-latest.html
+          path: reports/pit-latest.html
+          archive: false
+      - name: PR の Artifacts タブへ公開
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash ci/publish-pr-artifact.sh reports/pit-latest.html

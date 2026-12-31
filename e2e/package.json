@@ -1,0 +1,11 @@
+{
+  "name": "bulky-waste-e2e",
+  "private": true,
+  "description": "docker compose で起動した一式に対する通しの試験（PR #1 は起動確認と決済スタブの画面のみ）",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

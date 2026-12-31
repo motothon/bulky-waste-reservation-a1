@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: payment-stub
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    deserialization:
+      # 金額 100.5 を 100 に丸めて受け取らず、400 で拒否する
+      accept-float-as-int: false
+      fail-on-unknown-properties: false
+
+server:
+  port: 8090
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+stub:
+  webhook-url: ${PAYMENT_WEBHOOK_URL:http://localhost:8080/webhooks/payment}
+  webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+  public-base-url: ${PAYMENT_STUB_PUBLIC_URL:http://localhost:8090}
+  webhook-max-attempts: ${PAYMENT_WEBHOOK_MAX_ATTEMPTS:8}
+  webhook-retry-delay: ${PAYMENT_WEBHOOK_RETRY_DELAY:1s}
+  duplicate-gap: 500ms
+  refund-hang: ${PAYMENT_REFUND_HANG:30s}

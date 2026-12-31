@@ -96,7 +96,7 @@ jobs:
           name: e2e-latest.html
           path: reports/e2e-latest.html
           archive: false
-      - name: Trivy（作ったイメージの脆弱性: OS パッケージと jar 内の依存ライブラリ）
+      - name: "Trivy（作ったイメージの脆弱性: OS パッケージと jar 内の依存ライブラリ）"
         run: |
           for img in bulky-waste-a1-app bulky-waste-a1-payment-stub; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image \
@@ -119,7 +119,7 @@ jobs:
           docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --redact --verbose --exit-code 1 /repo
       # 依存ライブラリの脆弱性は、ビルドした jar を含むイメージを e2e ジョブで検査する。
       # ここで pom.xml を解析させると Trivy が Maven Central から BOM を取りに行き 429 で止まるため、pom は外す。
-      - name: Trivy（リポジトリ: Dockerfile などの設定と秘密）
+      - name: "Trivy（リポジトリ: Dockerfile などの設定と秘密）"
         run: |
           docker run --rm -v "$PWD:/repo" aquasec/trivy:0.77.0 fs \
             --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress \

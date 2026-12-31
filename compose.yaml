@@ -70,6 +70,8 @@ services:
       # 現在日時の指定（空なら実際の日時）。例: 2027-04-28T16:59:00+09:00
       APP_CLOCK_START_AT: ${APP_CLOCK_START_AT:-}
       APP_CLOCK_FROZEN: ${APP_CLOCK_FROZEN:-false}
+      # 住民へのメールに載せる予約ページの URL の先頭
+      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-http://localhost:8080}
     ports:
       - "8080:8080"
     depends_on:

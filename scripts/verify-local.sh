@@ -27,7 +27,7 @@ case "$cmd" in
     out="verify-evidence/$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$out"
     ./scripts/verify-signature.sh | tee "$out/signature.txt"
-    (cd e2e && npm ci --no-audit --no-fund >/dev/null && npx playwright install chromium >/dev/null && npx playwright test) \
+    (set -a; . ./.env; set +a; cd e2e && npm ci --no-audit --no-fund >/dev/null && npx playwright install chromium >/dev/null && npx playwright test) \
       | tee "$out/e2e.txt"
     cp -r e2e/playwright-report "$out/" 2>/dev/null || true
     curl -sf http://localhost:8080/api/clock > "$out/clock.json"

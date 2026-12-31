@@ -6,4 +6,5 @@
 | 決済代行スタブ（別紙4） | [payment-stub.md](payment-stub.md) |
 | メールのテストスタブ（Mailpit） | [mail-stub.md](mail-stub.md) |
 
-PR #2 で住民・職員・業者の画面を足したら、画面ごとにファイルを足す。
+
+| 住民・職員・業者の画面の通し（PR #2） | [reservation-flow.md](reservation-flow.md) |

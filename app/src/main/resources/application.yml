@@ -5,14 +5,12 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:15432/bulkywaste}
     username: ${DB_USER:bulkywaste}
     password: ${DB_PASSWORD:}
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: validate
-    properties:
-      hibernate:
-        # DB とのやり取りは UTC の時点で行い、日付の境界はアプリ側で Asia/Tokyo に変換して切る
-        jdbc.time_zone: UTC
+  thymeleaf:
+    cache: true
+  web:
+    # 画面の曜日・日付は利用者のブラウザの言語に関係なく日本語で出す
+    locale: ja_JP
+    locale-resolver: fixed
   flyway:
     enabled: true
   mail:
@@ -47,3 +45,20 @@ app:
   initial-account-password: ${INITIAL_ACCOUNT_PASSWORD:}
   mail:
     from: ${MAIL_FROM:noreply@city.example.jp}
+  # 住民へのメールと決済会社の return_url に載せる、このアプリの外から見た URL
+  public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:8080}
+  payment:
+    api-base-url: ${PAYMENT_API_BASE_URL:http://localhost:8090}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+    # 決済会社が返事を返さないときに待つ長さ。スタブは 30 秒保留するので、それより短くする
+    connect-timeout: 3s
+    read-timeout: 5s
+  jobs:
+    enabled: ${APP_JOBS_ENABLED:true}
+    # 仮押さえの期限切れ（Q-1・Q-3）、返金の送り直し（Q-6）、夜の集計（5.2）を確かめる間隔
+    hold-expiry-interval: 15s
+    refund-retry-interval: 30s
+    settlement-interval: 60s
+  refund:
+    # この回数を超えて確かめられない返金は、職員が見る印を付ける（送り直しは続ける）
+    attention-after-attempts: 5

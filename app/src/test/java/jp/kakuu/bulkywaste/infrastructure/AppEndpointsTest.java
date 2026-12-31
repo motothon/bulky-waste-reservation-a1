@@ -35,8 +35,13 @@ class AppEndpointsTest {
     }
 
     @Test
-    void ログイン機能が入るまでほかの場所は拒否する() {
-        var res = client().get().uri("/staff/reservations").retrieve().toEntity(String.class);
-        assertThat(res.getStatusCode().is4xxClientError()).isTrue();
+    void 職員の画面は未ログインならログイン画面へ_決めていない場所は拒否する() {
+        var staff = client().get().uri("/staff/reservations").retrieve().toEntity(String.class);
+        assertThat(staff.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+        assertThat(staff.getHeaders().getLocation()).hasPath("/login");
+        var unknown = client().get().uri("/internal/anything").retrieve().toEntity(String.class);
+        // 未ログインはログイン画面へ回され、中身は返らない
+        assertThat(unknown.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+        assertThat(unknown.getHeaders().getLocation()).hasPath("/login");
     }
 }

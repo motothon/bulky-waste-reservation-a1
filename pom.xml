@@ -31,6 +31,8 @@
     <jacoco.version>0.8.16</jacoco.version>
     <pitest.version>1.31.1</pitest.version>
     <pitest-junit5.version>1.2.3</pitest-junit5.version>
+    <commons-csv.version>1.14.1</commons-csv.version>
+    <pico.version>2.1.1</pico.version>
     <!-- 試験は日本時間でも UTC でもないタイムゾーンで動かし、JVM の既定タイムゾーンに頼るコードを炙り出す -->
     <argLine>-Duser.timezone=America/New_York -Dfile.encoding=UTF-8</argLine>
   </properties>

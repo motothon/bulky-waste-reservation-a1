@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{layout :: head(${staffMode} ? '電話の代理入力' : '申し込み')}"></head>
+<body>
+<header th:replace="~{layout :: nav(${staffMode} ? 'staff' : 'resident')}"></header>
+<main class="container">
+  <h1 th:text="${staffMode} ? '電話の代理入力' : '粗大ごみの収集の申し込み'">申し込み</h1>
+  <p th:if="${staffMode}">電話で聞いた内容を入れてください。支払いの案内と確認の画面の URL は、住民のメールアドレスへ送ります。</p>
+  <div th:replace="~{layout :: messages}"></div>
+  <form th:action="@{${action}}" th:object="${form}" method="post" id="apply-form">
+    <label for="townId">町名</label>
+    <select id="townId" name="townId" required>
+      <option value="" th:selected="*{townId == null}">選んでください</option>
+      <option th:each="t : ${towns}" th:value="${t.id}" th:text="${t.name}" th:selected="${form.townId == t.id}">朝日町</option>
+    </select>
+    <small th:if="${#fields.hasErrors('townId')}" class="error" th:errors="*{townId}"></small>
+    <noscript><button type="submit" formmethod="get" formnovalidate class="secondary">収集日を出す</button></noscript>
+
+    <th:block th:if="${district != null}">
+      <p id="district">担当の地区: <strong th:text="${district.name}">東</strong></p>
+      <label for="collectionDate">収集日（今日から 60 日先まで。締め切りは収集日の 3 開庁日前の 17 時）</label>
+      <select id="collectionDate" name="collectionDate" required>
+        <option value="">選んでください</option>
+        <option th:each="a : ${dates}" th:value="${a.date}" th:selected="${form.collectionDate == a.date}"
+                th:disabled="${a.remainingReservations <= 0 or a.remainingItems <= 0}"
+                th:text="${#temporals.format(a.date, 'M月d日（E）')} + ' 残り ' + ${a.remainingReservations} + '件・' + ${a.remainingItems} + '個'">
+        </option>
+      </select>
+      <p th:if="${#lists.isEmpty(dates)}" class="error">今申し込める収集日はありません。</p>
+      <small th:if="${#fields.hasErrors('collectionDate')}" class="error" th:errors="*{collectionDate}"></small>
+
+      <h2>品目と個数（合わせて 10 個まで）</h2>
+      <p><small>テレビ・エアコン・冷蔵庫・洗濯機は、法律で別の出し方が決まっているため受け付けません。</small></p>
+      <div class="table-wrap">
+        <table class="items">
+          <thead><tr><th>品目</th><th>1 個あたり</th><th>個数</th></tr></thead>
+          <tbody>
+          <tr th:each="i : ${items}">
+            <td><label th:for="'qty' + ${i.id}" th:text="${i.name}">いす</label></td>
+            <td th:text="${#numbers.formatInteger(i.feeYen, 1, 'COMMA')} + ' 円'">400 円</td>
+            <td><input type="number" min="0" max="10" inputmode="numeric" th:id="'qty' + ${i.id}" th:name="'qty[' + ${i.id} + ']'"
+                       th:value="*{qty[__${i.id}__]}" th:attr="data-fee=${i.feeYen}"></td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>合計 <span id="count">0</span> 個　手数料 <span class="total"><span id="total">0</span> 円</span></p>
+
+      <label>氏名 <input th:field="*{applicantName}" autocomplete="name" required></label>
+      <small th:if="${#fields.hasErrors('applicantName')}" class="error" th:errors="*{applicantName}"></small>
+      <label>番地（町名の後ろ） <input th:field="*{address}" placeholder="1-2-3" required></label>
+      <small th:if="${#fields.hasErrors('address')}" class="error" th:errors="*{address}"></small>
+      <label>電話番号 <input th:field="*{phone}" type="tel" autocomplete="tel" placeholder="090-1234-5678" required></label>
+      <small th:if="${#fields.hasErrors('phone')}" class="error" th:errors="*{phone}"></small>
+      <label>メールアドレス <input th:field="*{email}" type="email" autocomplete="email" required></label>
+      <small th:if="${#fields.hasErrors('email')}" class="error" th:errors="*{email}"></small>
+      <label>出す場所 <input th:field="*{putOutPlace}" placeholder="玄関前、集合住宅のごみ置き場 など" required></label>
+      <small th:if="${#fields.hasErrors('putOutPlace')}" class="error" th:errors="*{putOutPlace}"></small>
+
+      <button type="submit" id="submit">申し込む</button>
+      <p><small>申し込んだあと、確認の画面からクレジットカードで支払います。支払いが済むと申し込みが確定します。</small></p>
+    </th:block>
+  </form>
+</main>
+<script th:src="@{/js/apply.js}"></script>
+</body>
+</html>

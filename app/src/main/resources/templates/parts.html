@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 申込の内容（住民の確認画面と職員の詳細で共通） -->
+<section th:fragment="overview">
+  <dl class="summary">
+    <dt>受付番号</dt><dd id="receptionNo" th:text="${r.receptionNo}">BW000001</dd>
+    <dt>状態</dt><dd id="status" th:text="${statusLabel}">支払待ち</dd>
+    <dt>収集日</dt><dd id="collectionDate" th:text="${#temporals.format(r.collectionDate, 'yyyy年M月d日（E）')}"></dd>
+    <dt>地区・住所</dt><dd th:text="${d.district} + '　' + ${d.town} + ${r.address}"></dd>
+    <dt>氏名</dt><dd th:text="${r.applicantName}"></dd>
+    <dt>電話番号</dt><dd th:text="${r.phone}"></dd>
+    <dt>メール</dt><dd th:text="${r.email}"></dd>
+    <dt>出す場所</dt><dd th:text="${r.putOutPlace}"></dd>
+    <dt>手数料</dt><dd id="fee" th:text="${#numbers.formatInteger(r.totalFeeYen, 1, 'COMMA')} + ' 円（' + ${r.totalItems} + ' 個）'"></dd>
+    <dt>収集の結果</dt><dd id="result" th:text="${resultLabel}"></dd>
+    <dt th:if="${holdExpiresAt != null}">支払いの期限</dt>
+    <dd th:if="${holdExpiresAt != null}" th:text="${#temporals.format(holdExpiresAt, 'M月d日 H:mm')}"></dd>
+    <dt>変更・取消の締め切り</dt><dd th:text="${#temporals.format(changeDeadline, 'M月d日（E） H:mm')}"></dd>
+  </dl>
+  <h2>品目</h2>
+  <table>
+    <thead><tr><th>品目</th><th>個数</th><th>1 個あたり</th></tr></thead>
+    <tbody><tr th:each="l : ${lines}"><td th:text="${l.name}"></td><td th:text="${l.quantity}"></td>
+      <td th:text="${#numbers.formatInteger(l.unitFeeYen, 1, 'COMMA')} + ' 円'"></td></tr></tbody>
+  </table>
+  <h2>支払いと返金</h2>
+  <p th:if="${#lists.isEmpty(d.payments)}">まだ支払いはありません。</p>
+  <ul id="payments">
+    <li th:each="p : ${d.payments}"
+        th:text="${#numbers.formatInteger(p.amountYen, 1, 'COMMA')} + ' 円　' + (${p.status} == 'SUCCEEDED' ? '支払済み' : (${p.status} == 'FAILED' ? '支払えなかった' : '支払いの途中')) + (${p.current} ? '' : '（無効になった支払い）')"></li>
+  </ul>
+  <ul id="refunds">
+    <li th:each="f : ${d.refunds}"
+        th:text="'返金 ' + ${#numbers.formatInteger(f.amountYen, 1, 'COMMA')} + ' 円　' + (${f.status} == 'SUCCEEDED' ? '返金済み' : (${f.status} == 'FAILED' ? '返金できなかった（市から連絡します）' : '返金の手続き中'))"></li>
+  </ul>
+</section>
+
+<!-- 支払・品目を減らす・収集日を変える・取消（住民と職員で同じ締め切り） -->
+<section th:fragment="actions(allowPay)">
+  <form th:if="${allowPay and canPay}" th:action="@{${base} + '/pay'}" method="post">
+    <p th:if="${paymentPending}"><small>支払いの画面を閉じた場合も、支払いが済んでいれば数分のうちに反映されます。もう一度支払うと前の支払いは無効になります。</small></p>
+    <button type="submit" id="pay">クレジットカードで支払う（決済会社の画面へ）</button>
+  </form>
+  <th:block th:if="${canChange}">
+    <details>
+      <summary>品目を減らす</summary>
+      <form th:action="@{${base} + '/reduce'}" method="post" id="reduce-form">
+        <label th:each="l : ${lines}"><span th:text="${l.name}"></span>
+          <input type="number" min="0" th:max="${l.quantity}" th:name="'qty[' + ${l.itemId} + ']'" th:value="${l.quantity}"
+                 th:id="'reduce' + ${l.itemId}"></label>
+        <button type="submit" id="reduce">減らす</button>
+        <small>品目を増やしたいときは、別に申し込んでください。確定済みなら、減らした分をカードへ返金します。</small>
+      </form>
+    </details>
+    <details>
+      <summary>収集日を変える</summary>
+      <form th:action="@{${base} + '/date'}" method="post" id="date-form">
+        <select name="collectionDate" required>
+          <option th:each="a : ${changeDates}" th:value="${a.date}" th:disabled="${a.remainingReservations <= 0 or a.remainingItems < r.totalItems}"
+                  th:text="${#temporals.format(a.date, 'M月d日（E）')} + ' 残り ' + ${a.remainingReservations} + '件・' + ${a.remainingItems} + '個'"></option>
+        </select>
+        <button type="submit" id="change-date">収集日を変える</button>
+        <small>新しい日が取れなかったときは、今の日のまま残ります。</small>
+      </form>
+    </details>
+    <form th:action="@{${base} + '/cancel'}" method="post" id="cancel-form">
+      <button type="submit" class="secondary" id="cancel">申し込みを全部取り消す</button>
+    </form>
+  </th:block>
+  <p th:unless="${canChange}"><small>この申し込みは変更・取り消しができません（締め切り後、または取り消し・期限切れのため）。</small></p>
+</section>
+</body>
+</html>

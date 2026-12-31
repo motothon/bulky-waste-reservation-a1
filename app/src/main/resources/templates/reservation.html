@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{layout :: head('申し込みの確認')}"></head>
+<body>
+<header th:replace="~{layout :: nav('resident')}"></header>
+<main class="container">
+  <h1>申し込みの確認</h1>
+  <p th:if="${param.created}" class="notice">申し込みを受け付けました。この画面の URL はあなただけのものです（メールでもお送りしました）。</p>
+  <div th:replace="~{layout :: messages}"></div>
+  <p th:if="${r.status.name() == 'PENDING_PAYMENT' and paymentPending}" class="notice" id="checking">
+    支払いの結果を確かめています。しばらくしてから画面を開き直してください。</p>
+  <section th:replace="~{parts :: overview}"></section>
+  <section th:replace="~{parts :: actions(true)}"></section>
+</main>
+</body>
+</html>

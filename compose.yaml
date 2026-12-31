@@ -1,0 +1,90 @@
+# 1 台のパソコンで全部を起動する: docker compose up -d --build --wait
+# 秘密の値はコミットしないファイル（scripts/init-env.sh が作る）から渡す。
+name: bulky-waste-a1
+
+services:
+  db:
+    image: postgres:19
+    environment:
+      POSTGRES_DB: bulkywaste
+      POSTGRES_USER: bulkywaste
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD が未設定です（scripts/init-env.sh を実行してください）}
+    ports:
+      - "15432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bulkywaste", "-d", "bulkywaste"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mail:
+    image: axllent/mailpit:v1.35.1
+    environment:
+      # 試験から送信失敗を起こせるようにする（PUT /api/v1/chaos）
+      MP_ENABLE_CHAOS: "true"
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  payment-stub:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        MODULE: payment-stub
+    environment:
+      PAYMENT_WEBHOOK_URL: http://app:8080/webhooks/payment
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?PAYMENT_WEBHOOK_SECRET が未設定です（scripts/init-env.sh を実行してください）}
+      PAYMENT_STUB_PUBLIC_URL: http://localhost:8090
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD", "/opt/app/healthcheck.sh", "8090"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        MODULE: app
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/bulkywaste
+      DB_USER: bulkywaste
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      MAIL_HOST: mail
+      MAIL_PORT: "1025"
+      PAYMENT_API_BASE_URL: http://payment-stub:8090
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET}
+      INITIAL_ACCOUNT_PASSWORD: ${INITIAL_ACCOUNT_PASSWORD:?INITIAL_ACCOUNT_PASSWORD が未設定です（scripts/init-env.sh を実行してください）}
+      # 現在日時の指定（空なら実際の日時）。例: 2027-04-28T16:59:00+09:00
+      APP_CLOCK_START_AT: ${APP_CLOCK_START_AT:-}
+      APP_CLOCK_FROZEN: ${APP_CLOCK_FROZEN:-false}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      mail:
+        condition: service_healthy
+      payment-stub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/opt/app/healthcheck.sh", "8080"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 15s
+
+volumes:
+  db-data:

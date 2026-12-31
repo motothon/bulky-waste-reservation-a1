@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: ビルド・試験（Checkstyle / JUnit / Testcontainers / WireMock / ArchUnit / JaCoCo）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: ラッパーの実行権限（git 上の +x）を確かめる
+        run: |
+          git ls-files -s mvnw scripts/*.sh docker/healthcheck.sh | tee /dev/stderr | awk '$1 != "100755" { bad=1 } END { exit bad }'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: ラッパー経由でビルドと試験
+        run: ./mvnw -B -ntp verify
+      - name: レポートを単一の HTML と Job Summary にする
+        if: always()
+        run: |
+          mkdir -p reports
+          python3 ci/report.py tests reports/test-latest.html app/target/surefire-reports payment-stub/target/surefire-reports >> "$GITHUB_STEP_SUMMARY" || true
+          python3 ci/report.py jacoco reports/jacoco-latest.html app/target/site/jacoco/jacoco.xml payment-stub/target/site/jacoco/jacoco.xml >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-latest.html
+          path: reports/test-latest.html
+          archive: false
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: jacoco-latest.html
+          path: reports/jacoco-latest.html
+          archive: false
+      - name: PR の Artifacts タブへ公開
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ci/publish-pr-artifact.sh reports/test-latest.html reports/jacoco-latest.html
+
+  e2e:
+    name: Compose 起動・署名の独立検証・通しの試験（Playwright / Mailpit）・イメージ検査（Trivy）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: 秘密の値を乱数で作る（.env はコミットしない）
+        run: ./scripts/init-env.sh
+      - name: compose の起動（全サービスのヘルスチェックが正常になるまで待つ）
+        run: docker compose up -d --build --wait
+      - name: 使用ポートに 5173・8787 が無いことを確かめる
+        run: |
+          docker compose ps --format '{{.Service}} {{.Ports}}' | tee ports.txt
+          ! grep -E ':(5173|8787)->' ports.txt
+      - name: マイグレーションの完了と健康確認
+        run: |
+          docker compose logs app | grep -E 'Successfully applied [0-9]+ migrations|Schema "public" is up to date'
+          curl -sf http://localhost:8080/actuator/health | grep '"status":"UP"'
+      - name: 署名を openssl で計算し直して突き合わせる
+        run: ./scripts/verify-signature.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Playwright
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - name: レポート
+        if: always()
+        run: |
+          mkdir -p reports
+          python3 ci/report.py tests reports/e2e-latest.html e2e/test-results >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-latest.html
+          path: reports/e2e-latest.html
+          archive: false
+      - name: PR の Artifacts タブへ公開
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ci/publish-pr-artifact.sh reports/e2e-latest.html
+      - name: "Trivy（作ったイメージの脆弱性: OS パッケージと jar 内の依存ライブラリ）"
+        run: |
+          for img in bulky-waste-a1-app bulky-waste-a1-payment-stub; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$img"
+          done
+      - name: 失敗時のログ
+        if: failure()
+        run: docker compose logs --no-color | tail -300
+
+  security:
+    name: 秘密の漏れ（Gitleaks）・依存と設定の検査（Trivy）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Gitleaks（全履歴）
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --redact --verbose --exit-code 1 /repo
+      # 依存ライブラリの脆弱性は、ビルドした jar を含むイメージを e2e ジョブで検査する。
+      # ここで pom.xml を解析させると Trivy が Maven Central から BOM を取りに行き 429 で止まるため、pom は外す。
+      - name: "Trivy（リポジトリ: Dockerfile などの設定と秘密）"
+        run: |
+          docker run --rm -v "$PWD:/repo" aquasec/trivy:0.77.0 fs \
+            --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress \
+            --skip-files /repo/pom.xml --skip-files /repo/app/pom.xml --skip-files /repo/payment-stub/pom.xml /repo

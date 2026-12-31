@@ -54,6 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash ci/publish-pr-artifact.sh reports/test-latest.html reports/jacoco-latest.html
 
   e2e:
@@ -96,6 +97,14 @@ jobs:
           name: e2e-latest.html
           path: reports/e2e-latest.html
           archive: false
+      - name: PR の Artifacts タブへ公開
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ci/publish-pr-artifact.sh reports/e2e-latest.html
       - name: "Trivy（作ったイメージの脆弱性: OS パッケージと jar 内の依存ライブラリ）"
         run: |
           for img in bulky-waste-a1-app bulky-waste-a1-payment-stub; do

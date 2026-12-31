@@ -25,11 +25,13 @@ class ArchitectureTest {
         var allowed = NO_DIRECT_NOW.evaluate(importer.importClasses(NowProbe.Allowed.class));
 
         org.assertj.core.api.Assertions.assertThat(forbidden.getFailureReport().getDetails())
-                .hasSize(10)
+                .hasSize(14)
                 .anyMatch(d -> d.contains("LocalDate.now(java.time.ZoneId)"))
                 .anyMatch(d -> d.contains("references method <java.time.Instant.now()>"))
                 .anyMatch(d -> d.contains("InstantSource.system()"))
-                .anyMatch(d -> d.contains("Calendar.getInstance()"));
+                .anyMatch(d -> d.contains("Calendar.getInstance()"))
+                .anyMatch(d -> d.contains("JapaneseDate.now()"))
+                .anyMatch(d -> d.contains("Chronology.dateNow()"));
         org.assertj.core.api.Assertions.assertThat(allowed.hasViolation()).isFalse();
     }
 
@@ -62,6 +64,10 @@ class ArchitectureTest {
                     ? unit.getRawParameterTypes().stream().map(JavaClass::getName).toList()
                     : List.of();
             if (NOW_OWNERS.contains(owner) && name.equals("now")) {
+                return !params.equals(List.of("java.time.Clock"));
+            }
+            // 和暦などの暦（JapaneseDate.now()、Chronology.dateNow() など）も Clock を渡す形だけ許す。
+            if (owner.startsWith("java.time.chrono.") && (name.equals("now") || name.equals("dateNow"))) {
                 return !params.equals(List.of("java.time.Clock"));
             }
             return switch (owner) {
